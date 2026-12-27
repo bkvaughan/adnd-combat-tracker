@@ -15,7 +15,10 @@ import {
   LucideIcon,
   MessageCircle,
   Plus,
+  Rabbit,
   RotateCcw,
+  SlidersHorizontal,
+  Snail,
   Sparkles,
   Sword,
   Trash2,
@@ -32,6 +35,7 @@ import {
   NO_DECLARATION,
   PLAYER_SIDE,
   SIDE_NAMES,
+  Traits,
   patchCombatants,
   removeCombatants,
   requestDeclaration,
@@ -44,9 +48,13 @@ import {
 } from "./obr";
 import {
   ACTIONS,
+  ATTACK_RATES,
   ActionKey,
+  AttackRate,
   Combatant,
+  SPEEDS,
   Side,
+  Speed,
   individualLostSegments,
   lostSegments,
   rosterSide,
@@ -126,23 +134,31 @@ function NoteInput(props: { value: string; placeholder: string; onCommit: (text:
 }
 
 /**
- * A spell's casting time in segments. Saved on blur or Enter rather than per
- * keystroke, so a half-typed number is never written to the token.
+ * An optional whole number. Saved on blur or Enter rather than per keystroke,
+ * so a half-typed number is never written to the token.
  */
-function CastingTimeInput(props: { value: number | null; onCommit: (segments: number | null) => void }) {
+function NumberField(props: {
+  value: number | null;
+  min: number;
+  max: number;
+  placeholder: string;
+  title: string;
+  className?: string;
+  onCommit: (value: number | null) => void;
+}) {
   return (
     <input
       key={props.value ?? "none"}
-      className="casting-time"
+      className={props.className}
       type="number"
-      min={1}
-      max={CASTING_TIME_MAX}
+      min={props.min}
+      max={props.max}
       defaultValue={props.value ?? ""}
-      placeholder="seg"
-      title="Casting time in segments"
+      placeholder={props.placeholder}
+      title={props.title}
       onBlur={(event) => {
         const parsed = parseInt(event.target.value, 10);
-        const next = parsed >= 1 && parsed <= CASTING_TIME_MAX ? parsed : null;
+        const next = parsed >= props.min && parsed <= props.max ? parsed : null;
         if (next !== props.value) props.onCommit(next);
         // Put back what is stored when the entry was not a usable number.
         else event.target.value = props.value === null ? "" : String(props.value);
@@ -153,6 +169,14 @@ function CastingTimeInput(props: { value: number | null; onCommit: (segments: nu
     />
   );
 }
+
+const SPEED_LABELS: Record<Speed, string> = { normal: "Normal", hasted: "Hasted", slowed: "Slowed" };
+const SPEED_FACTOR_MAX = 20;
+/** Dexterity reaction adjustments, best first as the PHB table runs. */
+const REACTIONS = [3, 2, 1, 0, -1, -2, -3];
+const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : "0");
+/** Highest die that surprises a side: 2 normally, 1 with a ranger, more against the stealthy. */
+const SURPRISED_ON = [1, 2, 3, 4, 5];
 
 /**
  * Keeps the Owlbear popover as tall as its content, but never taller than the
@@ -217,6 +241,7 @@ type ConfirmKind = "end" | "clear";
 export function App() {
   const { sceneReady, combatants, state, isGM, selection } = useCombat();
   const [pickerOpenId, setPickerOpenId] = useState<string | null>(null);
+  const [traitsOpenId, setTraitsOpenId] = useState<string | null>(null);
   /** Which confirmation is showing and since when, or null while none is. */
   const [confirm, setConfirm] = useState<{ kind: ConfirmKind; since: number } | null>(null);
   const rootRef = useAutoHeight();
@@ -305,6 +330,14 @@ export function App() {
     else requestDeclaration(ids, declaration);
   };
 
+  /** Referee only. Like a declaration, it covers the map selection on that side. */
+  const setTraits = (combatant: Combatant, traits: Partial<Traits>) => {
+    const group = selection.includes(combatant.id)
+      ? combatants.filter((c) => c.side === combatant.side && selection.includes(c.id))
+      : [combatant];
+    patchCombatants(group.map((c) => c.id), traits);
+  };
+
   const declareAction = (combatant: Combatant, action: ActionKey) => {
     const next = combatant.action === action ? null : action;
     // The note and casting time describe the old action, so they go with it.
@@ -356,11 +389,33 @@ export function App() {
         )}
         {ownLost !== lost[combatant.side] && (
           <span className="chip on" title="Surprise after this combatant's Dexterity adjustment">
-            {segments(ownLost)}
+            {ownLost === 0 ? "Not surprised" : segments(ownLost)}
+          </span>
+        )}
+        {combatant.speed === "hasted" && (
+          <span className="trait" title="Hasted: double movement and attacks">
+            <Rabbit size={14} />
+          </span>
+        )}
+        {combatant.speed === "slowed" && (
+          <span className="trait" title="Slowed: half movement and attacks">
+            <Snail size={14} />
+          </span>
+        )}
+        {isGM && combatant.attacks !== "1" && (
+          <span className="trait" title="Attack routines per round">
+            {combatant.attacks}
           </span>
         )}
         {isGM && (
           <span className="row-tools">
+            <button
+              className={traitsOpenId === combatant.id ? "open" : ""}
+              onClick={() => setTraitsOpenId(traitsOpenId === combatant.id ? null : combatant.id)}
+              title="Attack rate, speed, weapon speed factor and Dexterity reaction"
+            >
+              <SlidersHorizontal size={14} />
+            </button>
             <button
               onClick={() => setSide([combatant.id], combatant.side === "A" ? "B" : "A")}
               title={`Move to ${SIDE_NAMES[combatant.side === "A" ? "B" : "A"]}`}
@@ -387,8 +442,13 @@ export function App() {
             {(takesNote(combatant.action) || takesCastingTime(combatant.action)) && (
               <div className="details">
                 {takesCastingTime(combatant.action) && (
-                  <CastingTimeInput
+                  <NumberField
+                    className="casting-time"
                     value={combatant.castingTime}
+                    min={1}
+                    max={CASTING_TIME_MAX}
+                    placeholder="seg"
+                    title="Casting time in segments"
                     onCommit={(castingTime) => declare(combatant, { castingTime })}
                   />
                 )}
@@ -401,6 +461,58 @@ export function App() {
                 )}
               </div>
             )}
+          </div>
+        )}
+        {isGM && traitsOpenId === combatant.id && (
+          <div className="traits">
+            <label title="Attack routines per round">
+              Atk
+              <select
+                value={combatant.attacks}
+                onChange={(event) => setTraits(combatant, { attacks: event.target.value as AttackRate })}
+              >
+                {ATTACK_RATES.map((rate) => (
+                  <option key={rate}>{rate}</option>
+                ))}
+              </select>
+            </label>
+            <label title="Hasted doubles movement and attacks; slowed halves them">
+              Speed
+              <select
+                value={combatant.speed}
+                onChange={(event) => setTraits(combatant, { speed: event.target.value as Speed })}
+              >
+                {SPEEDS.map((speed) => (
+                  <option key={speed} value={speed}>
+                    {SPEED_LABELS[speed]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label title="Weapon speed factor: decides tied initiative and attacks on spell casters">
+              SF
+              <NumberField
+                value={combatant.speedFactor}
+                min={0}
+                max={SPEED_FACTOR_MAX}
+                placeholder="SF"
+                title="Weapon speed factor (leave empty for natural weapons)"
+                onCommit={(speedFactor) => setTraits(combatant, { speedFactor })}
+              />
+            </label>
+            <label title="Dexterity reaction adjustment: shortens or lengthens this one's surprise">
+              React
+              <select
+                value={combatant.reaction}
+                onChange={(event) => setTraits(combatant, { reaction: Number(event.target.value) })}
+              >
+                {REACTIONS.map((reaction) => (
+                  <option key={reaction} value={reaction}>
+                    {signed(reaction)}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
         )}
       </li>
@@ -482,13 +594,31 @@ export function App() {
       )}
       {isGM && state.round === 1 && !started && (
         <div className="surprise">
-          <span title="Roll a d6 for each side that could be surprised: 1 or 2 is surprised">
+          <span title="Roll a d6 for each side that could be surprised, and set the roll that surprises it">
             Surprise
           </span>
           <span className="spacer" />
           {(["A", "B"] as const).map((side) => (
             <span key={side} className={`side-${side} surprise-roll`}>
               {SIDE_NAMES[side]}
+              <select
+                value={state.surprise[side].on}
+                title={`${SIDE_NAMES[side]} is surprised on this roll: 1–2 normally, only 1 with a ranger`}
+                onChange={(event) =>
+                  update({
+                    surprise: {
+                      ...state.surprise,
+                      [side]: { ...state.surprise[side], on: Number(event.target.value) },
+                    },
+                  })
+                }
+              >
+                {SURPRISED_ON.map((on) => (
+                  <option key={on} value={on}>
+                    {on === 1 ? "1" : `1–${on}`}
+                  </option>
+                ))}
+              </select>
               <DieInput
                 value={state.surprise[side].die}
                 title={`Surprise die for ${SIDE_NAMES[side]}; leave empty if they cannot be surprised`}

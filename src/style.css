@@ -78,6 +78,22 @@ ul { list-style: none; margin: 0; padding: 0; }
 .who img, .no-img { width: 26px; height: 26px; object-fit: contain; flex: none; }
 .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-tools { display: inline-flex; color: var(--muted); }
+.row-tools button.open { color: var(--text); background: var(--hover); }
+/* Standing traits shown on the row: attack rate, hasted, slowed. */
+.trait { display: inline-flex; align-items: center; font-size: 11px; color: var(--muted); padding: 0 3px; }
+
+select {
+  font: inherit; color: inherit; padding: 1px 2px;
+  /* A solid backdrop keeps the option list readable in the dark theme. */
+  background: var(--paper, #222639); border: 1px solid var(--line); border-radius: 6px;
+}
+.traits {
+  flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 8px; padding: 2px 0 6px 8px;
+  color: var(--muted); font-size: 12px;
+}
+.traits label { display: inline-flex; align-items: center; gap: 4px; }
+.traits select, .traits input { color: var(--text); }
+.surprise-roll select { color: var(--side); border-color: var(--side); }
 .note { color: var(--muted); font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .badge { min-width: 26px; justify-content: center; gap: 2px; }

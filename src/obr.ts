@@ -77,7 +77,7 @@ export const NO_DECLARATION = {
   castingTime: null,
 } satisfies Partial<CombatantData>;
 /** What stays with a combatant from round to round. Only the referee sets it. */
-type Traits = Pick<Combatant, "attacks" | "speed" | "speedFactor" | "reaction">;
+export type Traits = Pick<Combatant, "attacks" | "speed" | "speedFactor" | "reaction">;
 const DEFAULT_TRAITS: Traits = { attacks: "1", speed: "normal", speedFactor: null, reaction: 0 };
 
 const wholeNumber = (n: unknown, min: number, max: number): number | null =>
