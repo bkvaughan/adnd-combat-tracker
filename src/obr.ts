@@ -39,9 +39,9 @@ const DECLARE_CHANNEL = `${ID}/declare`;
 /** The background page tells the popover on the same client how it is doing. */
 const STATUS_CHANNEL = `${ID}/background-status`;
 
-const NOTE_MAX_LENGTH = 60;
+export const NOTE_MAX_LENGTH = 60;
 /** Ten rounds of segments: longer castings are tracked by the referee. */
-const CASTING_TIME_MAX = 100;
+export const CASTING_TIME_MAX = 100;
 
 export const SIDE_NAMES: Record<Side, string> = { A: "Party", B: "Foes" };
 /** Players may declare for anyone on this side, like the rulebook's "caller". */

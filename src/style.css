@@ -78,6 +78,23 @@ ul { list-style: none; margin: 0; padding: 0; }
 .who img, .no-img { width: 26px; height: 26px; object-fit: contain; flex: none; }
 .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-tools { display: inline-flex; color: var(--muted); }
+.note { color: var(--muted); font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.badge { min-width: 26px; justify-content: center; gap: 2px; }
+/* A player sees the other side's badge but cannot press it. */
+.badge:disabled { opacity: 1; }
+.badge.open { background: var(--hover); }
+.cast { font-size: 11px; font-weight: 600; }
+.action-icon { position: relative; display: inline-flex; }
+.moving-mark { position: absolute; left: -6px; bottom: -5px; }
+
+/* Twelve actions have to fit one line of the 380px popover. */
+.picker { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 2px; padding: 0 0 4px 8px; }
+.picker button { padding: 4px 5px; color: var(--muted); }
+.picker button.chosen { color: var(--text); background: var(--hover); outline: 1px solid var(--side); }
+.details { flex-basis: 100%; display: flex; gap: 4px; padding: 2px 0 0 0; }
+.note-input { flex: 1; min-width: 0; width: auto; text-align: left; padding: 2px 6px; }
+.casting-time { width: 42px; }
 
 .chip {
   font-size: 11px; padding: 1px 6px; margin-left: 6px; border-radius: 10px;

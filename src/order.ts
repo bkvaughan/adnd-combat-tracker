@@ -1,11 +1,11 @@
 export type Side = "A" | "B";
 
 // What a side may do with its part of the round, in the order the DMG lists
-// them (p. 61, step 4, A to H).
+// them (p. 61, step 4, A to H). "Await action" is left out: it is the same as
+// declaring nothing. "other" is ours, for whatever the list does not cover.
 export const ACTIONS = [
   "flee",
   "parley",
-  "wait",
   "missile",
   "device",
   "spell",
@@ -15,8 +15,19 @@ export const ACTIONS = [
   "set",
   "melee",
   "grapple",
+  "other",
 ] as const;
 export type ActionKey = (typeof ACTIONS)[number];
+
+/** Actions that need a few words to be clear: which spell, which device, what "other" is. */
+export function takesNote(action: ActionKey | null): boolean {
+  return action === "spell" || action === "device" || action === "other";
+}
+
+/** Only a spell is declared with a casting time. */
+export function takesCastingTime(action: ActionKey | null): boolean {
+  return action === "spell";
+}
 
 // Attack routines per round: fighters use 1, 3/2 and 2 (PHB p. 25); the rest
 // come from the monks' open hand table (PHB p. 31).

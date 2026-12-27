@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ActionKey,
   AttackRate,
   Combatant,
   Speed,
@@ -10,6 +11,8 @@ import {
   sideOrder,
   step,
   successor,
+  takesCastingTime,
+  takesNote,
   turnOrder,
 } from "./order";
 
@@ -176,5 +179,18 @@ describe("successor", () => {
 
   it("gives nobody when the order is empty", () => {
     expect(successor(["a"], "a", [])).toBeNull();
+  });
+});
+
+describe("what a declaration takes", () => {
+  it("asks for a note with spells, devices and other actions", () => {
+    expect(["spell", "device", "other"].every((a) => takesNote(a as ActionKey))).toBe(true);
+    expect(takesNote("melee")).toBe(false);
+    expect(takesNote(null)).toBe(false);
+  });
+
+  it("asks for a casting time with spells only", () => {
+    expect(takesCastingTime("spell")).toBe(true);
+    expect(takesCastingTime("device")).toBe(false);
   });
 });
