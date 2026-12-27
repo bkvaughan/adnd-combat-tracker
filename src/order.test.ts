@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  NOTHING_DECLARED,
   ActionKey,
   AttackRate,
   Combatant,
   RoundInfo,
   Speed,
   Surprise,
+  afterSurprise,
+  carriedOver,
   individualLostSegments,
   lostSegments,
   routinesInRound,
@@ -26,7 +29,9 @@ function combatant(id: string, side: "A" | "B"): Combatant {
     action: null,
     note: "",
     castingTime: null,
+    spoiled: false,
     attacks: "1",
+    shots: "1",
     speed: "normal",
     speedFactor: null,
     reaction: 0,
@@ -201,7 +206,7 @@ describe("steps", () => {
       const archer = fighter("Archer", "B", { action: "missile", speed: "hasted" });
       const mage = fighter("Mage", "B", { action: "spell", castingTime: 3, speed: "hasted" });
       const list = [fighter("Aggro", "A"), archer, mage];
-      expect(keys(list, round({ A: 6, B: 1 }))).toEqual(["first:Archer", "body:Aggro", "body:Mage"]);
+      expect(keys(list, round({ A: 6, B: 1 }))).toEqual(["first:Archer", "body:Aggro", "body:Mage", "last:Archer"]);
     });
 
     it("leaves the slowed until last, after the last strikes", () => {
@@ -368,6 +373,269 @@ describe("steps", () => {
 
     it("belongs to the first round only", () => {
       expect(surprisingSide({ ...surprised, round: 2 })).toBeNull();
+    });
+  });
+});
+
+describe("steps: missile rates", () => {
+  const who = (id: string, side: "A" | "B", more: Partial<Combatant> = {}): Combatant => ({
+    ...combatant(id, side),
+    action: "melee",
+    ...more,
+  });
+  const round = (init: { A: number; B: number }, n = 1): RoundInfo => ({
+    round: n,
+    init,
+    surprise: surprise(null, null),
+    surpriseDone: false,
+  });
+  const keys = (list: Combatant[], info: RoundInfo) => steps(list, info).map((s) => s.key);
+  const aggro = who("Aggro", "A");
+  const orc = who("Orc", "B");
+
+  it("looses a bow's two arrows first and last", () => {
+    const archer = who("Archer", "B", { action: "missile", shots: "2" });
+    expect(keys([aggro, orc, archer], round({ A: 6, B: 1 }))).toEqual([
+      "first:Archer",
+      "body:Aggro",
+      "body:Orc",
+      "last:Archer",
+    ]);
+  });
+
+  it("puts the second of three darts in the middle", () => {
+    const thrower = who("Thrower", "A", { action: "missile", shots: "3" });
+    expect(keys([thrower, orc], round({ A: 6, B: 1 }))).toEqual([
+      "first:Thrower",
+      "body:Thrower",
+      "body:Orc",
+      "last:Thrower",
+    ]);
+  });
+
+  it("uses the missile rate for missiles and the attack rate for blows", () => {
+    const lord = who("Lord", "A", { action: "missile", attacks: "2", shots: "1" });
+    expect(keys([lord], round({ A: 6, B: 1 }))).toEqual(["body:Lord"]);
+    expect(keys([{ ...lord, action: "melee", shots: "3" }], round({ A: 6, B: 1 }))).toEqual([
+      "first:Lord",
+      "last:Lord",
+    ]);
+  });
+
+  it("shoots a heavy crossbow every other round, reloading between", () => {
+    const crossbow = who("Crossbow", "A", { action: "missile", shots: "1/2" });
+    const shot = (n: number) => steps([crossbow], round({ A: 6, B: 1 }, n))[0];
+    expect([1, 2, 3].map((n) => shot(n).idle)).toEqual([false, true, false]);
+    expect(shot(2).key).toBe("body:Crossbow");
+  });
+
+  // DMG p. 64 again, for shots outside the body of the round.
+  it("lets Dexterity reorder first and last shots too", () => {
+    const quick = who("Quick", "B", { action: "missile", shots: "2", reaction: 2 });
+    const lord = who("Lord", "A", { attacks: "2" });
+    // Foes lose 2 to 3, but this archer's adjusted 4 beats the Party's 3.
+    expect(keys([lord, quick], round({ A: 3, B: 2 }))).toEqual([
+      "first:Quick",
+      "first:Lord",
+      "last:Quick",
+      "last:Lord",
+    ]);
+    const level = { ...quick, reaction: 1 };
+    expect(steps([lord, level], round({ A: 3, B: 2 })).map((s) => s.together)).toEqual([true, true, true, true]);
+  });
+});
+
+describe("steps: charges", () => {
+  const who = (id: string, side: "A" | "B", more: Partial<Combatant> = {}): Combatant => ({
+    ...combatant(id, side),
+    action: "melee",
+    ...more,
+  });
+  const info: RoundInfo = { round: 1, init: { A: 6, B: 1 }, surprise: surprise(null, null), surpriseDone: false };
+  const keys = (list: Combatant[]) => steps(list, info).map((s) => s.key);
+  const orc = who("Orc", "B");
+
+  it("gives a charger with two routines a last strike after the charge", () => {
+    const lord = who("Lord", "A", { action: "charge", attacks: "2" });
+    expect(keys([lord, who("Aggro", "A"), orc])).toEqual(["body:Aggro", "body:Lord", "body:Orc", "last:Lord"]);
+  });
+
+  it("brings a hasted charger in first", () => {
+    const lord = who("Lord", "B", { action: "charge", speed: "hasted" });
+    expect(keys([lord, who("Aggro", "A")])).toEqual(["first:Lord", "body:Aggro", "last:Lord"]);
+  });
+
+  it("still sets a weapon ahead of the charge, not of the charger's last strike", () => {
+    const lord = who("Lord", "A", { action: "charge", attacks: "2" });
+    const spear = who("Spearman", "B", { action: "set" });
+    expect(keys([lord, spear])).toEqual(["body:Spearman", "body:Lord", "last:Lord"]);
+  });
+});
+
+describe("steps: spells that are long or lost", () => {
+  const caster = (more: Partial<Combatant> = {}): Combatant => ({
+    ...combatant("Abner", "A"),
+    action: "spell",
+    note: "Wall of fog",
+    castingTime: 3,
+    ...more,
+  });
+  const info: RoundInfo = { round: 1, init: { A: 6, B: 1 }, surprise: surprise(null, null), surpriseDone: false };
+  const orc: Combatant = { ...combatant("Orc", "B"), action: "melee", speedFactor: 5 };
+
+  it("says whether a spell lands this round, is still being cast, or is lost", () => {
+    const state = (c: Combatant) => steps([c], info)[0].spell;
+    expect(state(caster())).toBe("lands");
+    expect(state(caster({ castingTime: 10 }))).toBe("lands");
+    expect(state(caster({ castingTime: 15 }))).toBe("casting");
+    expect(state(caster({ spoiled: true }))).toBe("lost");
+    expect(steps([orc], info)[0].spell).toBeNull();
+  });
+
+  it("stops timing blows against a spell that is already lost", () => {
+    const vs = (c: Combatant) => steps([c, orc], info).find((s) => s.id === "Orc")!.vsCaster;
+    expect(vs(caster())).toBe(4);
+    expect(vs(caster({ spoiled: true }))).toBeNull();
+  });
+
+  it("carries a spell still being cast into the next round, ten segments shorter", () => {
+    expect(carriedOver(caster({ castingTime: 15 }), 10)).toEqual({
+      action: "spell",
+      note: "Wall of fog",
+      castingTime: 5,
+      spoiled: false,
+    });
+  });
+
+  it("carries nothing else over", () => {
+    expect(carriedOver(caster({ castingTime: 10 }), 10)).toEqual(NOTHING_DECLARED);
+    expect(carriedOver(caster({ castingTime: 15, spoiled: true }), 10)).toEqual(NOTHING_DECLARED);
+    expect(carriedOver(caster({ castingTime: null }), 10)).toEqual(NOTHING_DECLARED);
+    expect(carriedOver(orc, 10)).toEqual(NOTHING_DECLARED);
+  });
+});
+
+// DMG p. 66: on tied dice the faster of two weapons may strike more than once.
+describe("steps: a much faster weapon on tied dice", () => {
+  const armed = (id: string, side: "A" | "B", speedFactor: number | null): Combatant => ({
+    ...combatant(id, side),
+    action: "melee",
+    speedFactor,
+  });
+  const tied: RoundInfo = { round: 1, init: { A: 3, B: 3 }, surprise: surprise(null, null), surpriseDone: false };
+  const extra = (list: Combatant[], id: string, info = tied) => {
+    const s = steps(list, info).find((x) => x.id === id)!;
+    return [s.twiceVs, s.thriceVs];
+  };
+
+  it("strikes twice first when the other weapon is slower by twice its factor", () => {
+    // A dagger (2) against a long sword (5): the difference of 3 is under twice 2.
+    expect(extra([armed("Thief", "A", 2), armed("Orc", "B", 5)], "Thief")).toEqual([null, null]);
+    // Against a factor of 6 the difference of 4 is twice 2.
+    expect(extra([armed("Thief", "A", 2), armed("Orc", "B", 6)], "Thief")).toEqual([6, null]);
+  });
+
+  it("needs a difference of only 5 for heavier weapons", () => {
+    expect(extra([armed("Aggro", "A", 4), armed("Orc", "B", 9)], "Aggro")).toEqual([9, null]);
+    expect(extra([armed("Aggro", "A", 4), armed("Orc", "B", 8)], "Aggro")).toEqual([null, null]);
+  });
+
+  it("adds a third blow at a difference of 10", () => {
+    // Fist (1) against a pike (13).
+    expect(extra([armed("Monk", "A", 1), armed("Pikeman", "B", 13)], "Monk")).toEqual([3, 11]);
+  });
+
+  it("gives the slower weapon nothing, and nothing without a factor on both sides", () => {
+    const list = [armed("Thief", "A", 2), armed("Orc", "B", 6), armed("Wolf", "B", null)];
+    expect(extra(list, "Orc")).toEqual([null, null]);
+    expect(extra(list, "Wolf")).toEqual([null, null]);
+    expect(extra([armed("Thief", "A", 2), armed("Wolf", "B", null)], "Thief")).toEqual([null, null]);
+  });
+
+  it("applies only when the dice are tied", () => {
+    const list = [armed("Thief", "A", 2), armed("Orc", "B", 6)];
+    expect(extra(list, "Thief", { ...tied, init: { A: 4, B: 3 } })).toEqual([null, null]);
+  });
+});
+
+describe("steps: what a surprise segment allows", () => {
+  const who = (id: string, side: "A" | "B", more: Partial<Combatant> = {}): Combatant => ({
+    ...combatant(id, side),
+    ...more,
+  });
+  // The Foes are surprised for three segments.
+  const info: RoundInfo = { round: 1, init: { A: null, B: null }, surprise: surprise(5, 3, 2, 3), surpriseDone: false };
+  const turns = (list: Combatant[], id: string) => steps(list, info).filter((s) => s.id === id);
+
+  // DMG p. 62: blows as if each segment were a whole round.
+  it("counts a whole round of attack routines in every segment", () => {
+    const lord = who("Lord", "A", { action: "melee", attacks: "3/2" });
+    expect(turns([lord], "Lord").map((s) => s.count)).toEqual([2, 1, 2]);
+  });
+
+  // DMG p. 62: ready missiles at three times the normal rate.
+  it("looses ready missiles at three times their rate", () => {
+    const archer = who("Archer", "A", { action: "missile", shots: "2" });
+    const crossbow = who("Crossbow", "A", { action: "missile", shots: "1/2" });
+    expect(turns([archer], "Archer").map((s) => s.count)).toEqual([6, 6, 6]);
+    expect(turns([crossbow], "Crossbow").map((s) => s.count)).toEqual([2, 1, 2]);
+  });
+
+  // DMG p. 61: only one-segment spells go off at once; others are begun.
+  it("shows a spell being cast until the segment it lands on", () => {
+    const quick = who("Quick", "A", { action: "spell", castingTime: 1 });
+    const slow = who("Slow", "A", { action: "spell", castingTime: 3 });
+    const long = who("Long", "A", { action: "spell", castingTime: 5 });
+    expect(turns([quick], "Quick").map((s) => s.spell)).toEqual(["lands", null, null]);
+    expect(turns([slow], "Slow").map((s) => s.spell)).toEqual(["casting", "casting", "lands"]);
+    expect(turns([long], "Long").map((s) => s.spell)).toEqual(["casting", "casting", "casting"]);
+  });
+
+  // DMG p. 62: a Dexterity bonus negates that many segments for the individual.
+  it("lets one of the surprised act once their own surprise is over", () => {
+    const aggro = who("Aggro", "A", { action: "melee" });
+    const nimble = who("Nimble", "B", { action: "melee", reaction: 2 });
+    const orc = who("Orc", "B", { action: "melee" });
+    const clumsy = who("Clumsy", "B", { action: "melee", reaction: -1 });
+    expect(steps([aggro, nimble, orc, clumsy], info).map((s) => s.key)).toEqual([
+      "s1:Aggro",
+      "s2:Aggro",
+      "s2:Nimble",
+      "s3:Aggro",
+      "s3:Nimble",
+    ]);
+  });
+
+  it("counts a freed combatant's turns from their own first segment", () => {
+    const nimble = who("Nimble", "B", { action: "spell", castingTime: 2, reaction: 2 });
+    expect(turns([nimble], "Nimble").map((s) => [s.segment, s.spell])).toEqual([
+      [2, "casting"],
+      [3, "lands"],
+    ]);
+  });
+
+  describe("when the surprise ends", () => {
+    it("shortens a spell still being cast and clears one already cast", () => {
+      const done = who("Done", "A", { action: "spell", castingTime: 3, note: "Sleep" });
+      const long = who("Long", "A", { action: "spell", castingTime: 5, note: "Web" });
+      expect(afterSurprise([done, long], info.surprise)).toEqual([
+        { id: "Done", declared: NOTHING_DECLARED },
+        { id: "Long", declared: { action: "spell", note: "Web", castingTime: 2, spoiled: false } },
+      ]);
+    });
+
+    it("leaves other declarations, and casters who never had a free segment, alone", () => {
+      const aggro = who("Aggro", "A", { action: "melee" });
+      const shaman = who("Shaman", "B", { action: "spell", castingTime: 3 });
+      const unknown = who("Unknown", "A", { action: "spell" });
+      expect(afterSurprise([aggro, shaman, unknown], info.surprise)).toEqual([]);
+    });
+
+    it("counts only the segments a freed caster had", () => {
+      const nimble = who("Nimble", "B", { action: "spell", castingTime: 4, reaction: 1 });
+      expect(afterSurprise([nimble], info.surprise)).toEqual([
+        { id: "Nimble", declared: { action: "spell", note: "", castingTime: 3, spoiled: false } },
+      ]);
     });
   });
 });

@@ -15,7 +15,11 @@ import {
   ActionKey,
   AttackRate,
   Combatant,
+  Declared,
+  MISSILE_RATES,
+  MissileRate,
   NORMAL_SURPRISE_ON,
+  NOTHING_DECLARED,
   RoundInfo,
   SPEEDS,
   Side,
@@ -64,21 +68,14 @@ export const EMPTY_STATE: CombatState = {
   activeId: null,
 };
 
-type CombatantData = Pick<
-  Combatant,
-  "side" | "action" | "note" | "castingTime" | "attacks" | "speed" | "speedFactor" | "reaction"
->;
-/** What a player states for a combatant each round. */
-export type Declaration = Partial<Pick<Combatant, "action" | "note" | "castingTime">>;
-/** Everything that is made afresh each round, as it stands before declaring. */
-export const NO_DECLARATION = {
-  action: null,
-  note: "",
-  castingTime: null,
-} satisfies Partial<CombatantData>;
 /** What stays with a combatant from round to round. Only the referee sets it. */
-export type Traits = Pick<Combatant, "attacks" | "speed" | "speedFactor" | "reaction">;
-const DEFAULT_TRAITS: Traits = { attacks: "1", speed: "normal", speedFactor: null, reaction: 0 };
+export type Traits = Pick<Combatant, "attacks" | "shots" | "speed" | "speedFactor" | "reaction">;
+const DEFAULT_TRAITS: Traits = { attacks: "1", shots: "1", speed: "normal", speedFactor: null, reaction: 0 };
+type CombatantData = Pick<Combatant, "side"> & Declared & Traits;
+/** A change to what a combatant has declared for the round. */
+export type Declaration = Partial<Declared>;
+/** Everything that is made afresh each round, as it stands before declaring. */
+export const NO_DECLARATION = NOTHING_DECLARED;
 
 const wholeNumber = (n: unknown, min: number, max: number): number | null =>
   typeof n === "number" && Number.isInteger(n) && n >= min && n <= max ? n : null;
@@ -91,7 +88,9 @@ function readCombatantData(item: Item): CombatantData | null {
     action: ACTIONS.includes(data.action as ActionKey) ? data.action! : null,
     note: typeof data.note === "string" ? data.note : "",
     castingTime: wholeNumber(data.castingTime, 1, CASTING_TIME_MAX),
+    spoiled: data.spoiled === true,
     attacks: ATTACK_RATES.includes(data.attacks as AttackRate) ? data.attacks! : DEFAULT_TRAITS.attacks,
+    shots: MISSILE_RATES.includes(data.shots as MissileRate) ? data.shots! : DEFAULT_TRAITS.shots,
     speed: SPEEDS.includes(data.speed as Speed) ? data.speed! : DEFAULT_TRAITS.speed,
     speedFactor: wholeNumber(data.speedFactor, 0, 20),
     reaction: wholeNumber(data.reaction, -3, 3) ?? DEFAULT_TRAITS.reaction,
@@ -156,6 +155,17 @@ export function patchCombatants(ids: string[], patch: Declaration | Partial<Trai
     for (const item of items) {
       const existing = readCombatantData(item);
       if (existing) item.metadata[COMBATANT_KEY] = { ...existing, ...patch };
+    }
+  });
+}
+
+/** Sets several combatants' declarations in one write, each to its own. */
+export function writeDeclarations(entries: { id: string; declared: Declared }[]) {
+  const byId = new Map(entries.map((entry) => [entry.id, entry.declared]));
+  return OBR.scene.items.updateItems([...byId.keys()], (items) => {
+    for (const item of items) {
+      const existing = readCombatantData(item);
+      if (existing) item.metadata[COMBATANT_KEY] = { ...existing, ...byId.get(item.id) };
     }
   });
 }
@@ -230,12 +240,17 @@ export function registerContextMenu() {
   });
 }
 
-/** Keeps only the fields a player is allowed to set, with safe values. */
+/**
+ * Keeps only the fields a player is allowed to set, with safe values. Whether
+ * a spell was spoiled is the referee's ruling, so it is not taken from players.
+ */
 function sanitizeDeclaration(raw: unknown): Declaration {
   const input = (raw ?? {}) as Record<string, unknown>;
   const clean: Declaration = {};
   if (input.action === null || ACTIONS.includes(input.action as ActionKey)) {
     clean.action = input.action as ActionKey | null;
+    // A new action is a new start: the old one's ruling does not follow it.
+    clean.spoiled = false;
   }
   if (typeof input.note === "string") clean.note = input.note.slice(0, NOTE_MAX_LENGTH);
   if (input.castingTime === null) clean.castingTime = null;

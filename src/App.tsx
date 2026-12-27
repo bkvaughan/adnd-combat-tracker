@@ -2,6 +2,7 @@ import OBR from "@owlbear-rodeo/sdk";
 import {
   ArrowLeftRight,
   ArrowUpFromLine,
+  Ban,
   BowArrow,
   ChevronLeft,
   ChevronRight,
@@ -45,6 +46,7 @@ import {
   setSide,
   useBackgroundStatus,
   useCombat,
+  writeDeclarations,
   writeState,
 } from "./obr";
 import {
@@ -53,11 +55,15 @@ import {
   ActionKey,
   AttackRate,
   Combatant,
+  MISSILE_RATES,
+  MissileRate,
   SEGMENTS_PER_ROUND,
   SPEEDS,
   Side,
   Speed,
   Step,
+  afterSurprise,
+  carriedOver,
   individualLostSegments,
   lostSegments,
   rosterSide,
@@ -113,7 +119,8 @@ const segments = (count: number) => `${count} segment${count === 1 ? "" : "s"}`;
 function describeDeclaration(combatant: Combatant): string {
   if (!combatant.action) return "No action declared";
   const { label } = ACTION_INFO[combatant.action];
-  return combatant.castingTime === null ? label : `${label}, ${segments(combatant.castingTime)}`;
+  const timed = combatant.castingTime === null ? label : `${label}, ${segments(combatant.castingTime)}`;
+  return combatant.spoiled ? `${timed}: interrupted and lost` : timed;
 }
 
 /** A line of free text on a declaration, saved on blur or Enter. */
@@ -183,18 +190,34 @@ function describeStep(step: Step): { text: string; title: string } {
         title: `Surprise segment ${step.segment}: acts freely while the other side stands surprised`,
       };
     case "first":
-      return { text: "First", title: "Strikes first: more than one attack routine this round, or hasted" };
+      return { text: "First", title: "Strikes first: more than one attack or missile this round, or hasted" };
     case "last":
-      return { text: "Last", title: "Strikes last: the second of this round's attack routines" };
+      return { text: "Last", title: "Strikes last: the second of this round's attacks or missiles" };
     case "slowed":
       return step.idle
         ? { text: "No attack", title: "Slowed: no attack falls in this round" }
         : { text: "Slowed", title: "Slowed: always strikes last" };
     case "body":
-      return step.segment !== null && step.segment > SEGMENTS_PER_ROUND
-        ? { text: "Later", title: "Still casting when this round ends" }
+      if (step.idle) return { text: "Reloading", title: "No missile is loosed this round" };
+      return step.spell === "casting"
+        ? { text: "Casting", title: "Still casting when this round ends: the spell carries into the next" }
         : { text: `Seg ${step.segment}`, title: `Lands on segment ${step.segment} of the round` };
   }
+}
+
+/** Anything more to say about a step: a spell's progress, or how many blows it covers. */
+function describeStepExtra(step: Step, action: ActionKey | null): { text: string; title: string } | null {
+  if (step.spell === "lost") return { text: "Lost", title: "The spell was interrupted and is lost" };
+  if (step.phase !== "surprise") return null;
+  if (step.spell === "casting") return { text: "Casting", title: "The spell is begun but not yet finished" };
+  if (step.spell === "lands") return { text: "Lands", title: "The spell takes effect in this segment" };
+  if (step.idle) return { text: "No attack", title: "No attack falls in this segment" };
+  if (step.count > 1) {
+    return action === "missile"
+      ? { text: `×${step.count}`, title: `${step.count} missiles: three times the usual rate, if they were ready` }
+      : { text: `×${step.count}`, title: `${step.count} attack routines: each surprise segment counts as a whole round` };
+  }
+  return null;
 }
 
 const SPEED_LABELS: Record<Speed, string> = { normal: "Normal", hasted: "Hasted", slowed: "Slowed" };
@@ -306,19 +329,26 @@ export function App() {
   const update = (patch: Partial<CombatState>) => writeState({ ...state, ...patch });
 
   const startNewRound = async () => {
-    // Actions are declared and initiative rolled afresh every round.
-    await patchCombatants(combatants.map((c) => c.id), NO_DECLARATION);
+    // Actions are declared and initiative rolled afresh every round. Only a
+    // spell still being cast carries on.
+    await writeDeclarations(
+      combatants.map((c) => ({ id: c.id, declared: carriedOver(c, SEGMENTS_PER_ROUND) })),
+    );
     await writeState({ ...EMPTY_STATE, round: state.round + 1 });
+  };
+
+  /** Surprise ends the opening, not the round: initiative is still to come. */
+  const endSurprise = async () => {
+    // Declarations first: they do not move anyone in the surprise order, so
+    // the background page has nothing to hand on in between.
+    const changed = afterSurprise(combatants, state.surprise);
+    if (changed.length > 0) await writeDeclarations(changed);
+    await update({ surpriseDone: true, activeStep: null, activeId: null });
   };
 
   const stepBy = (direction: 1 | -1) => {
     const next = step(order, state.activeStep, direction);
-    if (next === "end") {
-      // Surprise ends the opening, not the round: initiative is still to come.
-      return surpriseSide
-        ? update({ surpriseDone: true, activeStep: null, activeId: null })
-        : startNewRound();
-    }
+    if (next === "end") return surpriseSide ? endSurprise() : startNewRound();
     // The ring marks the active token. Selecting it too would pop up Owlbear's
     // token controls on every step.
     const activeId = sequence.find((s) => s.key === next)?.id ?? null;
@@ -361,7 +391,8 @@ export function App() {
     const fits = (c: Combatant) =>
       c === combatant ||
       ((!declaration.note || takesNote(c.action)) &&
-        (declaration.castingTime == null || takesCastingTime(c.action)));
+        (declaration.castingTime == null || takesCastingTime(c.action)) &&
+        (!declaration.spoiled || takesCastingTime(c.action)));
     const ids = group.filter(fits).map((c) => c.id);
     if (isGM) patchCombatants(ids, declaration);
     else requestDeclaration(ids, declaration);
@@ -378,7 +409,7 @@ export function App() {
   const declareAction = (combatant: Combatant, action: ActionKey) => {
     const next = combatant.action === action ? null : action;
     // The note and casting time describe the old action, so they go with it.
-    declare(combatant, { action: next, note: "", castingTime: null });
+    declare(combatant, { action: next, note: "", castingTime: null, spoiled: false });
     // Stay open when there is more to fill in.
     if (!takesNote(next)) setPickerOpenId(null);
   };
@@ -405,6 +436,9 @@ export function App() {
     const traitsOpen = traitsOpenId === rowKey;
     const showPicker = editable && (!settled || pickerOpen);
     const when = turn && describeStep(turn);
+    const extra = turn && describeStepExtra(turn, combatant.action);
+    // The rate that matters for what is declared: missiles, or blows.
+    const rate = combatant.action === "missile" ? combatant.shots : combatant.attacks;
     return (
       <li
         key={rowKey}
@@ -430,6 +464,27 @@ export function App() {
             {turn.together && <Equal size={10} />}
           </span>
         )}
+        {extra && (
+          <span className="when" title={extra.title}>
+            {extra.text}
+          </span>
+        )}
+        {turn && turn.twiceVs !== null && (
+          <span
+            className="when"
+            title={`Tied dice: this weapon strikes twice before any opposing weapon with a speed factor of ${turn.twiceVs} or more`}
+          >
+            ×2 v {turn.twiceVs}+
+          </span>
+        )}
+        {turn && turn.thriceVs !== null && (
+          <span
+            className="when"
+            title={`Tied dice: twice before, and a third time together with, any opposing weapon with a speed factor of ${turn.thriceVs} or more`}
+          >
+            ×3 v {turn.thriceVs}+
+          </span>
+        )}
         {turn && turn.vsCaster !== null && (
           <span
             className="when"
@@ -441,7 +496,7 @@ export function App() {
         )}
         {(!showPicker || settled) && canSee(combatant.side) && (
           <button
-            className={pickerOpen ? "badge open" : "badge"}
+            className={["badge", pickerOpen ? "open" : "", combatant.spoiled ? "spoiled" : ""].join(" ")}
             disabled={!editable}
             onClick={() => setPickerOpenId(pickerOpen ? null : rowKey)}
             title={describeDeclaration(combatant)}
@@ -465,9 +520,12 @@ export function App() {
             <Snail size={14} />
           </span>
         )}
-        {isGM && combatant.attacks !== "1" && (
-          <span className="trait" title="Attack routines per round">
-            {combatant.attacks}
+        {isGM && rate !== "1" && (
+          <span
+            className="trait"
+            title={combatant.action === "missile" ? "Missiles per round" : "Attack routines per round"}
+          >
+            {rate}
           </span>
         )}
         {isGM && (
@@ -475,7 +533,7 @@ export function App() {
             <button
               className={traitsOpen ? "open" : ""}
               onClick={() => setTraitsOpenId(traitsOpen ? null : rowKey)}
-              title="Attack rate, speed, weapon speed factor and Dexterity reaction"
+              title="Attack and missile rates, speed, weapon speed factor and Dexterity reaction"
             >
               <SlidersHorizontal size={14} />
             </button>
@@ -522,6 +580,15 @@ export function App() {
                     onCommit={(note) => declare(combatant, { note })}
                   />
                 )}
+                {isGM && takesCastingTime(combatant.action) && (
+                  <button
+                    className={combatant.spoiled ? "chosen" : ""}
+                    title="Interrupted: the caster was hit before the spell was finished, and it is lost"
+                    onClick={() => declare(combatant, { spoiled: !combatant.spoiled })}
+                  >
+                    <Ban size={14} />
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -539,8 +606,19 @@ export function App() {
                 ))}
               </select>
             </label>
+            <label title="Missiles per round: bows 2, darts 3, a heavy crossbow 1/2">
+              Shots
+              <select
+                value={combatant.shots}
+                onChange={(event) => setTraits(combatant, { shots: event.target.value as MissileRate })}
+              >
+                {MISSILE_RATES.map((rate) => (
+                  <option key={rate}>{rate}</option>
+                ))}
+              </select>
+            </label>
+            {/* No caption: the choices name themselves, and the line is full. */}
             <label title="Hasted doubles movement and attacks; slowed halves them">
-              Speed
               <select
                 value={combatant.speed}
                 onChange={(event) => setTraits(combatant, { speed: event.target.value as Speed })}
@@ -563,8 +641,8 @@ export function App() {
                 onCommit={(speedFactor) => setTraits(combatant, { speedFactor })}
               />
             </label>
-            <label title="Dexterity reaction adjustment: shortens or lengthens this one's surprise">
-              React
+            <label title="Dexterity reaction and attacking adjustment: shifts this one's surprise and missile fire">
+              Dex
               <select
                 value={combatant.reaction}
                 onChange={(event) => setTraits(combatant, { reaction: Number(event.target.value) })}
