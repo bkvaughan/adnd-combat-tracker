@@ -1,0 +1,9 @@
+node_modules
+dist
+# Copyrighted rulebook, stamped with the buyer's name and order number:
+# keep it and any text extracted from it out of any repo
+*.pdf
+rulebook-text/
+# Working notes and the rules digest stay local
+/CLAUDE.md
+/.claude/rules/combat-rules.md

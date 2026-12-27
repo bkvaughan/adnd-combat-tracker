@@ -1,0 +1,15 @@
+{
+  "name": "AD&D Combat Tracker",
+  "version": "0.1.0",
+  "manifest_version": 1,
+  "description": "Side-based combat order for AD&D 1st edition: surprise, initiative, step through.",
+  "icon": "/adnd-combat-tracker/icon.svg",
+  "background_url": "/adnd-combat-tracker/background.html",
+  "action": {
+    "title": "AD&D Combat",
+    "icon": "/adnd-combat-tracker/icon.svg",
+    "popover": "/adnd-combat-tracker/index.html",
+    "height": 260,
+    "width": 380
+  }
+}
