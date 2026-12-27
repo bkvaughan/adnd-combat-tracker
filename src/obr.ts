@@ -15,15 +15,14 @@ import {
   ActionKey,
   AttackRate,
   Combatant,
-  Initiative,
   NORMAL_SURPRISE_ON,
+  RoundInfo,
   SPEEDS,
   Side,
   Speed,
-  Surprise,
   SurpriseRoll,
+  steps,
   successor,
-  turnOrder,
 } from "./order";
 
 const ID = "com.adnd-combat-tracker";
@@ -47,11 +46,10 @@ export const SIDE_NAMES: Record<Side, string> = { A: "Party", B: "Foes" };
 /** Players may declare for anyone on this side, like the rulebook's "caller". */
 export const PLAYER_SIDE: Side = "A";
 
-export interface CombatState {
-  round: number;
-  init: Initiative;
-  /** Rolled once, when the encounter begins. */
-  surprise: Surprise;
+export interface CombatState extends RoundInfo {
+  /** The step being taken, or null while the referee has not pressed Start. */
+  activeStep: string | null;
+  /** The combatant taking it: what the turn ring follows. */
   activeId: string | null;
 }
 
@@ -61,6 +59,8 @@ export const EMPTY_STATE: CombatState = {
   round: 1,
   init: { A: null, B: null },
   surprise: { A: NOT_ROLLED, B: NOT_ROLLED },
+  surpriseDone: false,
+  activeStep: null,
   activeId: null,
 };
 
@@ -125,6 +125,8 @@ function readState(metadata: Metadata): CombatState {
     round: typeof raw.round === "number" ? raw.round : 1,
     init: { A: wholeNumber(raw.init?.A, 1, 6), B: wholeNumber(raw.init?.B, 1, 6) },
     surprise: { A: readSurpriseRoll(raw.surprise?.A), B: readSurpriseRoll(raw.surprise?.B) },
+    surpriseDone: raw.surpriseDone === true,
+    activeStep: typeof raw.activeStep === "string" ? raw.activeStep : null,
     activeId: typeof raw.activeId === "string" ? raw.activeId : null,
   };
 }
@@ -439,10 +441,11 @@ export function watchTurnMarker() {
 }
 
 /**
- * When the active combatant leaves the order (removed from combat, token
- * deleted), passes the turn to whoever was due next. Without this the tracker
- * loses its place and the round starts over. Lives on the GM's background
- * page so it covers every way a combatant can disappear.
+ * When the active step leaves the order (its combatant removed from combat or
+ * deleted, or redeclared so that it acts at another point), passes the turn to
+ * whichever step was due next. Without this the tracker loses its place and
+ * the round starts over. Lives on the GM's background page so it covers every
+ * way a step can disappear.
  */
 export function watchActiveCombatant() {
   let previousOrder: string[] = [];
@@ -457,12 +460,15 @@ export function watchActiveCombatant() {
     ]);
     const state = readState(metadata);
     const combatants = items.map(toCombatant).filter((c): c is Combatant => c !== null);
-    const order = turnOrder(combatants, state.init).map((c) => c.id);
+    const sequence = steps(combatants, state);
+    const order = sequence.map((s) => s.key);
     const before = previousOrder;
     previousOrder = order;
-    const { activeId } = state;
-    if (activeId && !order.includes(activeId) && before.includes(activeId)) {
-      await writeState({ ...state, activeId: successor(before, activeId, order) });
+    const { activeStep } = state;
+    if (activeStep && !order.includes(activeStep) && before.includes(activeStep)) {
+      const next = successor(before, activeStep, order);
+      const activeId = sequence.find((s) => s.key === next)?.id ?? null;
+      await writeState({ ...state, activeStep: next, activeId });
     }
   };
   const schedule = inSequence(check);

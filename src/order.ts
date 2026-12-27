@@ -138,16 +138,199 @@ export function sideOrder(init: Initiative): { sides: Side[]; tie: boolean } {
   return { sides: A > B ? ["A", "B"] : ["B", "A"], tie: false };
 }
 
+export interface RoundInfo {
+  round: number;
+  init: Initiative;
+  surprise: Surprise;
+  /** The surprise segments have been played out. */
+  surpriseDone: boolean;
+}
+
+export type StepPhase = "surprise" | "first" | "body" | "last" | "slowed";
+
+/** One turn in the round's sequence. A combatant can have several. */
+export interface Step {
+  /** Stable while the combatant keeps its place, so the tracker can hold on to it. */
+  key: string;
+  /** The combatant acting. */
+  id: string;
+  phase: StepPhase;
+  /** The surprise segment, or the segment of the round a body step lands on. */
+  segment: number | null;
+  /** Lands at the same moment as a step of the other side. */
+  together: boolean;
+  /** The segment this weapon blow lands on if it is aimed at a spell caster. */
+  vsCaster: number | null;
+  /** Slowed out of any attack this round. */
+  idle: boolean;
+}
+
+export const SEGMENTS_PER_ROUND = 10;
+
+const opponent = (side: Side): Side => (side === "A" ? "B" : "A");
+
 /**
- * The order combatants are stepped through: the side with initiative, then
- * the other (DMG p. 61, steps 4 and 5). On a tie both sides act at once; the
- * list still runs Party then Foes so there is something to step through.
- *
- * Not yet applied: first and last strikes for multiple routines, spells by
- * casting time, weapon speed factors, charges and the surprise segments.
+ * The side that acts freely while the other stands surprised, or null once
+ * that is over. Surprise opens the encounter, before any initiative (DMG p. 61).
  */
-export function turnOrder(combatants: Combatant[], init: Initiative): Combatant[] {
-  return sideOrder(init).sides.flatMap((side) => rosterSide(combatants, side));
+export function surprisingSide(info: RoundInfo): Side | null {
+  if (info.round !== 1 || info.surpriseDone) return null;
+  const lost = lostSegments(info.surprise);
+  return lost.A > 0 ? "B" : lost.B > 0 ? "A" : null;
+}
+
+/** Each lost segment is a pass through the side that is not surprised. */
+function surpriseSteps(combatants: Combatant[], surprise: Surprise, acting: Side): Step[] {
+  const count = lostSegments(surprise)[opponent(acting)];
+  const members = rosterSide(combatants, acting);
+  return Array.from({ length: count }, (_, i) =>
+    members.map((c): Step => ({
+      key: `s${i + 1}:${c.id}`,
+      id: c.id,
+      phase: "surprise",
+      segment: i + 1,
+      together: false,
+      vsCaster: null,
+      idle: false,
+    })),
+  ).flat();
+}
+
+const PHASE_RANK: Record<StepPhase, number> = { surprise: 0, first: 1, body: 2, last: 3, slowed: 4 };
+
+interface Draft {
+  c: Combatant;
+  tag: string;
+  phase: StepPhase;
+  segment: number | null;
+  /** Orders steps that share a segment: before (-1), with (0) or after (+1) the rest. */
+  bias: number;
+  idle: boolean;
+}
+
+/**
+ * A round once both sides have rolled. In outline:
+ *
+ * 1. First strikes: anyone with two or more attack routines, and the hasted
+ *    (DMG p. 63, PHB p. 105).
+ * 2. The body, by segment. A side's ordinary actions land on the segment shown
+ *    on the other side's die, so the higher roll acts earlier (DMG p. 65). A
+ *    spell lands on its casting time whichever side casts it.
+ * 3. Last strikes: the second routine of those who struck first.
+ * 4. The slowed, who always strike last (PHB p. 105).
+ */
+function roundSteps(combatants: Combatant[], init: Initiative, round: number): Step[] {
+  if (init.A === null || init.B === null) return [];
+  const die = (side: Side) => init[side]!;
+  const tie = init.A === init.B;
+  // On a tie nobody is first; the Party is merely listed first.
+  const winner: Side = init.A >= init.B ? "A" : "B";
+  const slot = (side: Side) => die(opponent(side));
+
+  const drafts: Draft[] = [];
+  const add = (c: Combatant, tag: string, phase: StepPhase, segment: number | null = null, bias = 0, idle = false) =>
+    drafts.push({ c, tag, phase, segment, bias, idle });
+  const numbered = (tag: string, i: number) => (i === 0 ? tag : `${tag}${i + 1}`);
+
+  for (const c of combatants) {
+    const slowed = c.speed === "slowed";
+    if (c.action === "spell") {
+      // Haste does not quicken a spell. Without a casting time it is placed as
+      // an ordinary action; one too long for the round sits after the last segment.
+      const lands = c.castingTime === null ? slot(c.side) : Math.min(c.castingTime, SEGMENTS_PER_ROUND + 1);
+      add(c, "body", "body", lands);
+    } else if (c.action === "melee") {
+      const routines = routinesInRound(c.attacks, round, c.speed);
+      if (slowed) {
+        for (let i = 0; i < Math.max(routines, 1); i++) add(c, numbered("slow", i), "slowed", null, 0, routines === 0);
+      } else if (routines >= 2) {
+        add(c, "first", "first");
+        // A third or fourth routine falls in the middle with everyone else's.
+        for (let i = 0; i < routines - 2; i++) add(c, numbered("body", i), "body", slot(c.side));
+        add(c, "last", "last");
+      } else {
+        add(c, "body", "body", slot(c.side));
+      }
+    } else if (slowed) {
+      add(c, "slow", "slowed");
+    } else if (c.speed === "hasted" && c.action !== null) {
+      add(c, "first", "first");
+    } else if (c.action === "missile") {
+      // Dexterity adjusts the die for this one's missile fire only (DMG p. 64),
+      // which can put the shot before, with or after the other side's actions.
+      const mine = Math.sign(die(c.side) + c.reaction - die(opponent(c.side)));
+      const sides = Math.sign(die(c.side) - die(opponent(c.side)));
+      if (mine === sides) add(c, "body", "body", slot(c.side));
+      else add(c, "body", "body", slot(opponent(c.side)), -mine);
+    } else {
+      add(c, "body", "body", slot(c.side));
+    }
+  }
+
+  const sideRank = (side: Side) => (side === winner ? 0 : 1);
+  // Tied blows are simultaneous unless both are with weapons, when the lower
+  // speed factor strikes first (DMG p. 66). Natural weapons have no factor.
+  const speedRank = (c: Combatant) => (tie && c.action === "melee" ? c.speedFactor ?? 0 : 0);
+  drafts.sort(
+    (a, b) =>
+      PHASE_RANK[a.phase] - PHASE_RANK[b.phase] ||
+      (a.segment ?? 0) - (b.segment ?? 0) ||
+      a.bias - b.bias ||
+      speedRank(a.c) - speedRank(b.c) ||
+      sideRank(a.c.side) - sideRank(b.c.side) ||
+      byName(a.c, b.c) ||
+      a.tag.localeCompare(b.tag),
+  );
+
+  // A weapon set against a charge strikes before the charger does (DMG p. 66).
+  for (const set of drafts.filter((d) => d.c.action === "set")) {
+    const from = drafts.indexOf(set);
+    const charge = drafts.findIndex((d) => d.c.action === "charge" && d.c.side !== set.c.side);
+    if (charge === -1 || charge > from) continue;
+    drafts.splice(from, 1);
+    drafts.splice(charge, 0, { ...set, phase: drafts[charge].phase, segment: drafts[charge].segment, bias: -2 });
+  }
+
+  // Spells an attacker might try to stop: those that finish within the round.
+  const casts = (side: Side) =>
+    combatants.some(
+      (c) => c.side === side && c.action === "spell" && c.castingTime !== null && c.castingTime <= SEGMENTS_PER_ROUND,
+    );
+  const group = (d: Draft) => `${d.phase}|${d.segment}|${d.bias}`;
+  const sidesIn = new Map<string, Set<Side>>();
+  for (const d of drafts) sidesIn.set(group(d), (sidesIn.get(group(d)) ?? new Set<Side>()).add(d.c.side));
+
+  return drafts.map((d): Step => {
+    const { c } = d;
+    // Against a caster on the side with initiative, a weapon lands on its speed
+    // factor less the losing die, taken as positive; on a tie the factor stands
+    // (DMG pp. 66-67). Other attacks on a caster keep their ordinary segment.
+    const aimsLate = tie || c.side !== winner;
+    const vsCaster =
+      d.phase === "body" && c.action === "melee" && c.speedFactor !== null && aimsLate && casts(opponent(c.side))
+        ? tie
+          ? c.speedFactor
+          : Math.abs(c.speedFactor - die(c.side))
+        : null;
+    return {
+      key: `${d.tag}:${c.id}`,
+      id: c.id,
+      phase: d.phase,
+      segment: d.segment,
+      // Outside the body the sides only coincide when the dice are tied.
+      together: sidesIn.get(group(d))!.size === 2 && (d.phase === "body" || tie),
+      vsCaster,
+      idle: d.idle,
+    };
+  });
+}
+
+/** The sequence to step through: surprise segments first, then the round. */
+export function steps(combatants: Combatant[], info: RoundInfo): Step[] {
+  const acting = surprisingSide(info);
+  return acting
+    ? surpriseSteps(combatants, info.surprise, acting)
+    : roundSteps(combatants, info.init, info.round);
 }
 
 /**

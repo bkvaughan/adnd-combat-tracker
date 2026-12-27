@@ -8,6 +8,7 @@ import {
   Cross,
   Dices,
   DoorOpen,
+  Equal,
   Flag,
   Footprints,
   Hand,
@@ -52,17 +53,20 @@ import {
   ActionKey,
   AttackRate,
   Combatant,
+  SEGMENTS_PER_ROUND,
   SPEEDS,
   Side,
   Speed,
+  Step,
   individualLostSegments,
   lostSegments,
   rosterSide,
   sideOrder,
   step,
+  steps,
+  surprisingSide,
   takesCastingTime,
   takesNote,
-  turnOrder,
 } from "./order";
 
 const MAX_HEIGHT = 720;
@@ -170,6 +174,29 @@ function NumberField(props: {
   );
 }
 
+/** When a step comes in the round, in a word or two, with the rule behind it. */
+function describeStep(step: Step): { text: string; title: string } {
+  switch (step.phase) {
+    case "surprise":
+      return {
+        text: `Surprise ${step.segment}`,
+        title: `Surprise segment ${step.segment}: acts freely while the other side stands surprised`,
+      };
+    case "first":
+      return { text: "First", title: "Strikes first: more than one attack routine this round, or hasted" };
+    case "last":
+      return { text: "Last", title: "Strikes last: the second of this round's attack routines" };
+    case "slowed":
+      return step.idle
+        ? { text: "No attack", title: "Slowed: no attack falls in this round" }
+        : { text: "Slowed", title: "Slowed: always strikes last" };
+    case "body":
+      return step.segment !== null && step.segment > SEGMENTS_PER_ROUND
+        ? { text: "Later", title: "Still casting when this round ends" }
+        : { text: `Seg ${step.segment}`, title: `Lands on segment ${step.segment} of the round` };
+  }
+}
+
 const SPEED_LABELS: Record<Speed, string> = { normal: "Normal", hasted: "Hasted", slowed: "Slowed" };
 const SPEED_FACTOR_MAX = 20;
 /** Dexterity reaction adjustments, best first as the PHB table runs. */
@@ -265,12 +292,16 @@ export function App() {
   const visible = (isGM ? combatants : combatants.filter((c) => c.visible)).map((c) =>
     canSee(c.side) ? c : { ...c, ...NO_DECLARATION },
   );
-  const order = turnOrder(visible, state.init).map((c) => c.id);
-  const activeIndex = state.activeId ? order.indexOf(state.activeId) : -1;
+  const sequence = steps(visible, state);
+  const order = sequence.map((s) => s.key);
+  const activeIndex = state.activeStep ? order.indexOf(state.activeStep) : -1;
   /** The referee has pressed Start: the order is set and initiative is locked. */
-  const started = state.activeId !== null;
+  const started = state.activeStep !== null;
+  /** The side acting freely while the other is surprised, until that is played out. */
+  const surpriseSide = surprisingSide(state);
   /** Surprise belongs to the opening of the encounter only. */
-  const lost = state.round === 1 ? lostSegments(state.surprise) : { A: 0, B: 0 };
+  const lost =
+    state.round === 1 && !state.surpriseDone ? lostSegments(state.surprise) : { A: 0, B: 0 };
 
   const update = (patch: Partial<CombatState>) => writeState({ ...state, ...patch });
 
@@ -281,11 +312,17 @@ export function App() {
   };
 
   const stepBy = (direction: 1 | -1) => {
-    const next = step(order, state.activeId, direction);
-    if (next === "end") return startNewRound();
+    const next = step(order, state.activeStep, direction);
+    if (next === "end") {
+      // Surprise ends the opening, not the round: initiative is still to come.
+      return surpriseSide
+        ? update({ surpriseDone: true, activeStep: null, activeId: null })
+        : startNewRound();
+    }
     // The ring marks the active token. Selecting it too would pop up Owlbear's
     // token controls on every step.
-    return update({ activeId: next });
+    const activeId = sequence.find((s) => s.key === next)?.id ?? null;
+    return update({ activeStep: next, activeId });
   };
 
   /** True once the showing confirmation has been up long enough to accept a click. */
@@ -354,19 +391,27 @@ export function App() {
     );
   }
 
-  const renderRow = (combatant: Combatant) => {
+  /** A roster row, or with a step one turn of the running order. */
+  const renderRow = (combatant: Combatant, turn?: Step) => {
     const ownLost = individualLostSegments(lost[combatant.side], combatant.reaction);
     const editable = canEdit(combatant.side);
+    // A combatant can have several turns in the order; each row opens on its own.
+    const rowKey = turn?.key ?? combatant.id;
     // Everyone declares before initiative is rolled, so every picker is open.
-    // After that the badge shows instead, and opens or closes its row's picker.
-    const pickerOpen = pickerOpenId === combatant.id;
-    const showPicker = editable && (!bothRolled || pickerOpen);
+    // Once that is done, or play has started, the badge shows instead and
+    // opens or closes its row's picker.
+    const settled = bothRolled || started;
+    const pickerOpen = pickerOpenId === rowKey;
+    const traitsOpen = traitsOpenId === rowKey;
+    const showPicker = editable && (!settled || pickerOpen);
+    const when = turn && describeStep(turn);
     return (
       <li
-        key={combatant.id}
+        key={rowKey}
         className={[
           "row",
-          combatant.id === state.activeId ? "active" : "",
+          `side-${combatant.side}`,
+          turn && turn.key === state.activeStep ? "active" : "",
           selection.includes(combatant.id) ? "selected" : "",
           combatant.visible ? "" : "hidden-token",
         ].join(" ")}
@@ -376,11 +421,29 @@ export function App() {
           <span className="name">{combatant.name}</span>
           {combatant.note && <span className="note">{combatant.note}</span>}
         </button>
-        {(!showPicker || bothRolled) && canSee(combatant.side) && (
+        {turn && when && (
+          <span
+            className="when"
+            title={when.title + (turn.together ? ". At the same moment as the other side's actions here" : "")}
+          >
+            {when.text}
+            {turn.together && <Equal size={10} />}
+          </span>
+        )}
+        {turn && turn.vsCaster !== null && (
+          <span
+            className="when"
+            title={`Aimed at a spell caster, this blow lands on segment ${turn.vsCaster}: the weapon's speed factor against the initiative dice`}
+          >
+            <Sparkles size={10} />
+            {turn.vsCaster}
+          </span>
+        )}
+        {(!showPicker || settled) && canSee(combatant.side) && (
           <button
             className={pickerOpen ? "badge open" : "badge"}
             disabled={!editable}
-            onClick={() => setPickerOpenId(pickerOpen ? null : combatant.id)}
+            onClick={() => setPickerOpenId(pickerOpen ? null : rowKey)}
             title={describeDeclaration(combatant)}
           >
             {combatant.action ? <ActionIcon action={combatant.action} /> : "–"}
@@ -410,8 +473,8 @@ export function App() {
         {isGM && (
           <span className="row-tools">
             <button
-              className={traitsOpenId === combatant.id ? "open" : ""}
-              onClick={() => setTraitsOpenId(traitsOpenId === combatant.id ? null : combatant.id)}
+              className={traitsOpen ? "open" : ""}
+              onClick={() => setTraitsOpenId(traitsOpen ? null : rowKey)}
               title="Attack rate, speed, weapon speed factor and Dexterity reaction"
             >
               <SlidersHorizontal size={14} />
@@ -463,7 +526,7 @@ export function App() {
             )}
           </div>
         )}
-        {isGM && traitsOpenId === combatant.id && (
+        {isGM && traitsOpen && (
           <div className="traits">
             <label title="Attack routines per round">
               Atk
@@ -555,18 +618,23 @@ export function App() {
             <span className="roll">{roll ?? "–"}</span>
           )}
         </header>
-        {members.length > 0 ? (
-          <ul>{members.map(renderRow)}</ul>
-        ) : (
-          <p className="empty">{isGM ? "Select tokens on the map, then press +" : "No combatants"}</p>
-        )}
+        {!started &&
+          (members.length > 0 ? (
+            <ul>{members.map((member) => renderRow(member))}</ul>
+          ) : (
+            <p className="empty">{isGM ? "Select tokens on the map, then press +" : "No combatants"}</p>
+          ))}
       </section>
     );
   };
 
   const atEnd = activeIndex !== -1 && activeIndex === order.length - 1;
-  const stepLabel = !started ? "Start" : atEnd ? "End round" : "Next";
-  const startBlocked = !started && !bothRolled;
+  const advanceLabel = !started
+    ? surpriseSide ? "Start surprise" : "Start"
+    : !atEnd ? "Next" : surpriseSide ? "End surprise" : "End round";
+  // Surprise is played before any initiative; the round itself needs both rolls.
+  const startBlocked = !started && !surpriseSide && !bothRolled;
+  const byId = new Map(visible.map((c) => [c.id, c]));
 
   return (
     <div ref={rootRef} className="app">
@@ -592,7 +660,7 @@ export function App() {
       {isGM && background.state === "running" && background.markerProblem && (
         <p className="problem">{background.markerProblem}</p>
       )}
-      {isGM && state.round === 1 && !started && (
+      {isGM && state.round === 1 && !started && !state.surpriseDone && (
         <div className="surprise">
           <span title="Roll a d6 for each side that could be surprised, and set the roll that surprises it">
             Surprise
@@ -633,8 +701,18 @@ export function App() {
           ))}
         </div>
       )}
-      {tie && <p className="tie">Tied roll: both sides act at the same time.</p>}
+      {tie && !surpriseSide && (
+        <p className="tie">Tied roll: blows land together; weapons strike in speed factor order.</p>
+      )}
       <div className="sides">{sides.map(renderSide)}</div>
+      {started && (
+        <ul className="order">
+          {sequence.map((turn) => {
+            const combatant = byId.get(turn.id);
+            return combatant ? renderRow(combatant, turn) : null;
+          })}
+        </ul>
+      )}
       {isGM && (
         <div className="controls">
           <button onClick={() => stepBy(-1)} disabled={!started} title="Previous combatant">
@@ -646,7 +724,7 @@ export function App() {
             disabled={order.length === 0 || startBlocked}
             title={startBlocked ? "Roll initiative for both sides first" : undefined}
           >
-            {stepLabel} <ChevronRight size={16} />
+            {advanceLabel} <ChevronRight size={16} />
           </button>
           <span className="spacer" />
           <button onClick={startNewRound} title="New round: clear declarations and initiative">
